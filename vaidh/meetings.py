@@ -13,9 +13,17 @@ MODEL_NAME = os.environ.get("VAIDH_MEETING_MODEL", str(_local_model) if _local_m
 MODEL_DIR = ARTIFACTS / "models" / "meeting-classifier"
 MAX_LEN = 96
 
-SCHEMA = json.load(open(MEETINGS_DIR / "label_schema.json", encoding="utf-8"))
-LABELS = [x["name"] for x in SCHEMA["labels"]]
-LABEL2ID = {n: i for i, n in enumerate(LABELS)}
+
+def load_label_definitions() -> tuple[list[str], dict[str, int]]:
+    schema_path = MEETINGS_DIR / "label_schema.json"
+    try:
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"Meeting label schema not found at {schema_path}; install the authorized assignment pack."
+        ) from exc
+    labels = [label["name"] for label in schema["labels"]]
+    return labels, {name: index for index, name in enumerate(labels)}
 
 
 def load_split(name: str) -> list[dict]:
@@ -81,20 +89,21 @@ def train_and_evaluate(epochs: int = 4, lr: float = 5e-5, batch_size: int = 48, 
     from torch.utils.data import DataLoader, TensorDataset
     from transformers import AutoModelForSequenceClassification, AutoTokenizer, get_linear_schedule_with_warmup
 
+    labels, label2id = load_label_definitions()
     torch.manual_seed(seed)
     np.random.seed(seed)
     torch.set_num_threads(os.cpu_count() or 4)
 
     train_ex, dev_ex, eval_ex = all_examples("train"), all_examples("dev"), all_examples("public_eval")
     tok = AutoTokenizer.from_pretrained(model_name)
-    model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=len(LABELS),
-                                                               id2label={i: n for i, n in enumerate(LABELS)},
-                                                               label2id=LABEL2ID)
+    model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=len(labels),
+                                                               id2label={i: n for i, n in enumerate(labels)},
+                                                               label2id=label2id)
 
     def make_loader(exs, shuffle=False):
         enc = _tokenize(tok, exs)
         ds = TensorDataset(torch.tensor(enc["input_ids"]), torch.tensor(enc["attention_mask"]),
-                           torch.tensor([LABEL2ID[e["label"]] for e in exs]))
+                           torch.tensor([label2id[e["label"]] for e in exs]))
         return DataLoader(ds, batch_size=batch_size, shuffle=shuffle)
 
     def predict(model_, exs, bs=64):
@@ -110,18 +119,18 @@ def train_and_evaluate(epochs: int = 4, lr: float = 5e-5, batch_size: int = 48, 
 
     logs = []
     # Initial baseline: pretrained encoder with its randomly initialised classification head (not fine-tuned).
-    init_model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=len(LABELS),
-                                                                    id2label={i: n for i, n in enumerate(LABELS)},
-                                                                    label2id=LABEL2ID)
+    init_model = AutoModelForSequenceClassification.from_pretrained(model_name, num_labels=len(labels),
+                                                                    id2label={i: n for i, n in enumerate(labels)},
+                                                                    label2id=label2id)
     init_preds = predict(init_model, eval_ex)
-    init_gold = [LABEL2ID[e["label"]] for e in eval_ex]
-    ip, ir, if1, isup = precision_recall_fscore_support(init_gold, init_preds, labels=list(range(len(LABELS))), zero_division=0)
+    init_gold = [label2id[e["label"]] for e in eval_ex]
+    ip, ir, if1, isup = precision_recall_fscore_support(init_gold, init_preds, labels=list(range(len(labels))), zero_division=0)
     initial_frozen = {
         "stage": "initial_baseline (untrained classification head, before fine-tuning)",
         "eval_macro_f1": float(f1_score(init_gold, init_preds, average="macro")),
         "eval_accuracy": float(np.mean(np.array(init_preds) == np.array(init_gold))),
-        "per_label": {LABELS[i]: {"precision": float(ip[i]), "recall": float(ir[i]), "f1": float(if1[i]), "support": int(isup[i])}
-                      for i in range(len(LABELS))},
+        "per_label": {labels[i]: {"precision": float(ip[i]), "recall": float(ir[i]), "f1": float(if1[i]), "support": int(isup[i])}
+                      for i in range(len(labels))},
     }
     logs.append({k: initial_frozen[k] for k in ("stage", "eval_macro_f1", "eval_accuracy")})
     del init_model
@@ -134,8 +143,8 @@ def train_and_evaluate(epochs: int = 4, lr: float = 5e-5, batch_size: int = 48, 
     if class_weighting:
         from collections import Counter
 
-        counts = Counter(LABEL2ID[e["label"]] for e in train_ex)
-        w = torch.tensor([((len(train_ex) / (len(LABELS) * max(1, counts[i]))) ** 0.5) for i in range(len(LABELS))], dtype=torch.float)
+        counts = Counter(label2id[e["label"]] for e in train_ex)
+        w = torch.tensor([((len(train_ex) / (len(labels) * max(1, counts[i]))) ** 0.5) for i in range(len(labels))], dtype=torch.float)
         criterion = torch.nn.CrossEntropyLoss(weight=w)
     best = {"dev_macro_f1": -1}
     for ep in range(1, epochs + 1):
@@ -151,7 +160,7 @@ def train_and_evaluate(epochs: int = 4, lr: float = 5e-5, batch_size: int = 48, 
             sched.step()
             total_loss += float(loss) * len(y)
         dev_pred = predict(model, dev_ex)
-        dev_gold = [LABEL2ID[e["label"]] for e in dev_ex]
+        dev_gold = [label2id[e["label"]] for e in dev_ex]
         dev_f1 = float(f1_score(dev_gold, dev_pred, average="macro"))
         entry = {"stage": f"epoch_{ep}", "train_loss": total_loss / len(train_ex),
                  "dev_macro_f1": dev_f1, "dev_accuracy": float(np.mean(np.array(dev_pred) == np.array(dev_gold)))}
@@ -164,25 +173,25 @@ def train_and_evaluate(epochs: int = 4, lr: float = 5e-5, batch_size: int = 48, 
     # Final evaluation on held-out public_eval using the selected checkpoint
     best_model = AutoModelForSequenceClassification.from_pretrained(MODEL_DIR)
     eval_pred = predict(best_model, eval_ex)
-    eval_gold = [LABEL2ID[e["label"]] for e in eval_ex]
+    eval_gold = [label2id[e["label"]] for e in eval_ex]
     macro = float(f1_score(eval_gold, eval_pred, average="macro"))
-    p, r, f, sup = precision_recall_fscore_support(eval_gold, eval_pred, labels=list(range(len(LABELS))), zero_division=0)
-    per_label = {LABELS[i]: {"precision": float(p[i]), "recall": float(r[i]), "f1": float(f[i]), "support": int(sup[i])} for i in range(len(LABELS))}
-    cm = confusion_matrix(eval_gold, eval_pred, labels=list(range(len(LABELS)))).tolist()
-    errors = [{"text": e["text"], "gold": e["label"], "pred": LABELS[pr], "context": e["context"][:240]}
-              for e, pr in zip(eval_ex, eval_pred) if pr != LABEL2ID[e["label"]]]
+    p, r, f, sup = precision_recall_fscore_support(eval_gold, eval_pred, labels=list(range(len(labels))), zero_division=0)
+    per_label = {labels[i]: {"precision": float(p[i]), "recall": float(r[i]), "f1": float(f[i]), "support": int(sup[i])} for i in range(len(labels))}
+    cm = confusion_matrix(eval_gold, eval_pred, labels=list(range(len(labels)))).tolist()
+    errors = [{"text": e["text"], "gold": e["label"], "pred": labels[pr], "context": e["context"][:240]}
+              for e, pr in zip(eval_ex, eval_pred) if pr != label2id[e["label"]]]
     result = {"model_name": model_name, "epochs": epochs, "lr": lr, "batch_size": batch_size, "seed": seed,
               "class_weighting": class_weighting, "max_len": MAX_LEN,
               "n_train": len(train_ex), "n_dev": len(dev_ex), "n_eval": len(eval_ex),
               "selected_epoch": best.get("epoch"), "dev_macro_f1": best.get("dev_macro_f1"),
               "eval_macro_f1": macro, "eval_accuracy": float(np.mean(np.array(eval_pred) == np.array(eval_gold))),
               "initial_frozen": initial_frozen, "initial_baseline": logs[0], "logs": logs, "per_label": per_label,
-              "confusion_matrix": cm, "labels": LABELS, "error_examples": errors[:60]}
+              "confusion_matrix": cm, "labels": labels, "error_examples": errors[:60]}
     (ARTIFACTS / "meeting_eval.json").write_text(json.dumps(result, indent=1))
     with open(ARTIFACTS / "meeting_predictions.jsonl", "w") as f:
         for e, pr in zip(eval_ex, eval_pred):
             f.write(json.dumps({"meeting_id": e["meeting_id"], "span_id": e["span_id"], "turn_id": e["turn_id"],
-                                "text": e["text"], "gold": e["label"], "pred": LABELS[pr],
+                                "text": e["text"], "gold": e["label"], "pred": labels[pr],
                                 "offset_start": e["offset_start"], "offset_end": e["offset_end"]}) + "\n")
     return result
 
@@ -206,6 +215,7 @@ class RoleClassifier:
     def predict_spans(self, spans: list[dict], batch_size: int = 32) -> list[dict]:
         import torch
 
+        labels, _ = load_label_definitions()
         tok, model = self.loaded
         out = []
         with torch.no_grad():
@@ -216,7 +226,7 @@ class RoleClassifier:
                 probs = torch.softmax(logits, dim=-1)
                 for s, pr in zip(batch, probs):
                     idx = int(pr.argmax())
-                    out.append(dict(s, pred=LABELS[idx], confidence=float(pr[idx])))
+                    out.append(dict(s, pred=labels[idx], confidence=float(pr[idx])))
         return out
 
 

@@ -163,8 +163,22 @@ task4_section = None
 if screen == "Task 4 · Client Work":
     task4_section = st.radio("Task 4", ["Matter review", "Meeting minutes"], horizontal=True)
 
+pack_available = (PACK / "data" / "required_inputs.json").is_file()
+if screen != "Home" and not pack_available:
+    st.title(screen)
+    st.info(
+        "This public deployment does not include the supplied assignment pack or generated "
+        "artifacts. Use a local copy with an authorized pack to run the task workflows."
+    )
+    st.stop()
+
 # ================================================================== HOME
 if screen == "Home":
+    if not pack_available:
+        st.info(
+            "Public demo mode: assignment data and generated artifacts are not bundled. "
+            "Task workflows require an authorized local pack."
+        )
     st.markdown(
         "<div class='hero'><div class='hero-kicker'>VAIDH · APPLIED AI ASSIGNMENT</div>"
         "<h1>Five tasks. One clear workflow.</h1>"

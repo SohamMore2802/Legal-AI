@@ -15,6 +15,7 @@ and reliability checks together in one Streamlit app.
 - [System architecture](#system-architecture)
 - [Tech stack](#tech-stack)
 - [Quick start](#quick-start)
+- [Public deployment](#public-deployment)
 - [App pages](#app-pages)
 - [Evaluation snapshot](#evaluation-snapshot)
 - [Reliability, privacy, and limitations](#reliability-privacy-and-limitations)
@@ -99,8 +100,17 @@ Start the app:
 streamlit run app.py
 ```
 
-If the pack is absent, data-dependent workflows and evaluations cannot run. Do not commit the pack,
-client documents, model weights, or generated artifacts.
+If the pack is absent, the app shows Home and explains why task pages are unavailable. Do not commit
+the pack, client documents, model weights, or generated artifacts.
+
+## Public deployment
+
+The app is a Streamlit script, not a Vercel serverless function. To publish the code-only demo,
+create an app in Streamlit Community Cloud using this repository, branch `main`, and `app.py` as
+the entry point. The public deployment intentionally excludes `student_pack/` and `artifacts/`;
+Home remains available, while task pages display a notice instead of failing on missing files.
+Full workflows require an authorized pack and generated artifacts in a trusted local environment.
+Never upload client documents or private model artifacts to the public deployment.
 
 ## App pages
 
