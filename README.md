@@ -1,74 +1,199 @@
-# Vaidh — applied AI workspace for legal files
+# Vaidh
 
-Local application and experiments for the Exploration Lab, IIT Kanpur Applied AI assignment.
-One app covers all five tasks; every number in the UI is read from a JSON artifact produced by the scripts.
+**A local-first legal-document AI workspace** built for the Applied AI assignment at IIT Kanpur.
+Vaidh brings document processing, legal search, reranking, client-matter review, meeting minutes,
+and reliability checks together in one Streamlit app.
+
+> **Data note:** The supplied assignment pack, client documents, model weights, and generated
+> evaluation artifacts are intentionally excluded from this repository. Use only an authorized
+> copy of the pack, stored locally in `student_pack/`. Results below are from the local artifacts
+> used during development and may vary with data or model versions.
+
+## Contents
+
+- [What the app does](#what-the-app-does)
+- [System architecture](#system-architecture)
+- [Tech stack](#tech-stack)
+- [Quick start](#quick-start)
+- [App pages](#app-pages)
+- [Evaluation snapshot](#evaluation-snapshot)
+- [Reliability, privacy, and limitations](#reliability-privacy-and-limitations)
+- [Run evaluations](#run-evaluations)
+- [Repository layout](#repository-layout)
+
+## What the app does
+
+- Extracts text from selected PDF pages, using OCR when the text layer is missing or unreliable.
+- Compares sparse, dense, and hybrid legal retrieval, with citations to source documents.
+- Reranks retrieved passages and reports ranking metrics.
+- Checks claims within a permitted client matter, compares document versions, and creates
+  transcript-linked meeting minutes.
+- Demonstrates duplicate handling, model-down fallback, client scoping, and measured performance.
+
+## System architecture
+
+```mermaid
+flowchart TD
+    A["Authorized assignment pack<br/>student_pack/data"] --> B["Extract and normalize<br/>PyMuPDF / EasyOCR"]
+    B --> C["Chunked corpus and local caches<br/>artifacts/"]
+    C --> D["SearchEngine<br/>BM25 + dense + hybrid"]
+    D --> E["Optional graph expansion and reranking"]
+    E --> F["Answer with citations or abstention"]
+    A --> G["Matter scope and version checks"]
+    G --> H["Claim checks and matter comparison"]
+    A --> I["Meeting role classifier"]
+    I --> J["Transcript-linked minutes"]
+    F --> K["Streamlit app"]
+    H --> K
+    J --> K
+    L["Evaluation scripts"] --> C
+    L --> M["Metrics and run artifacts<br/>artifacts/*.json"]
+    M --> K
+```
+
+The Streamlit UI and evaluation scripts use the same `vaidh/` functions. Evaluation metrics are
+loaded from local JSON artifacts; interactive searches and matter workflows run through the shared
+processing code.
+
+| Layer | Responsibility | Main modules |
+|---|---|---|
+| UI | Home and five task pages, controls, evidence and metrics | `app.py` |
+| Document pipeline | PDF text extraction, OCR fallback, normalization, entities, duplicate detection | `vaidh/extract.py` |
+| Corpus and retrieval | Chunking, BM25, dense embeddings, hybrid ranking, cited answers | `vaidh/corpus.py`, `vaidh/search.py`, `vaidh/answer.py` |
+| Ranking and graph | Feature-based reranking and optional citation-neighbor boost | `vaidh/rerank.py`, `vaidh/graph.py` |
+| Client work | Matter-scoped search, version resolution, comparisons, claim checks | `vaidh/matters.py`, `vaidh/claims.py` |
+| Meetings | Role classification and transcript-linked minutes | `vaidh/meetings.py` |
+| Evaluation | Extraction, retrieval, training, scenario, and optimization runs | `scripts/` |
+
+## Tech stack
+
+| Area | Technologies |
+|---|---|
+| App | Python, Streamlit, pandas |
+| PDF and OCR | PyMuPDF, EasyOCR, Pillow |
+| Search and data | rank-bm25, NumPy, rapidfuzz |
+| Models and training | PyTorch, Hugging Face Transformers, Sentence Transformers, scikit-learn |
+| Local inputs and outputs | JSON/JSONL, local model and evaluation artifacts |
+
+Models are loaded locally after setup; the app does not call an external AI API at query time.
+The first use may download model or OCR weights.
 
 ## Quick start
 
-```bash
-pip install -r requirements.txt
-# OCR fallback uses EasyOCR (downloads its detection/recognition weights on first use).
-# Models are downloaded once into artifacts/models/ (all-MiniLM-L6-v2 embeddings,
-# bert-mini role classifier). Nothing is sent to an external API at query time.
+Use Python 3.10 or newer. From the repository root:
 
-python scripts/eval_extraction.py     # Task 1: OCR CER, entities, duplicates, failure
-python scripts/eval_search.py         # Task 2: sparse/dense/hybrid + graph off/on
-python scripts/make_pairs.py          # Task 3: build 98 checked relevance pairs (70 train / 28 val)
-python scripts/train_reranker.py      # Task 3: train 2 frozen rerankers + Q01-Q10 eval
-python scripts/make_minutes.py        # Task 4: Client A minutes from predicted roles
-python -c "from vaidh.claims import evaluate; print(evaluate('matter-a'))"   # Task 4/5 claim checks
-python scripts/eval_scenarios.py      # Task 5: supplied scenario checks (5/5)
-python scripts/eval_optimization.py   # Task 5: timing and memory measurements
-python scripts/run_all.py             # rebuild chunks + rerun all of the above
-python scripts/run_all.py --train-meetings   # also fine-tune the role classifier (~4 min, CPU)
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+```
 
+Place an authorized assignment pack under `student_pack/` with the expected `data/` folders:
+`clean_corpus/`, `evaluation/`, `references/`, `meetings/`, `matters/`, and `raw_pdfs/`.
+The app and evaluation scripts read those files and create caches, downloaded models, and
+measurements locally under `artifacts/`.
+
+Start the app:
+
+```powershell
 streamlit run app.py
 ```
 
-The supplied assignment pack and generated artifacts are intentionally not tracked. The pack
-contains client matter documents, and the generated artifacts include model weights and derived
-data. Place an authorized copy of the pack in `student_pack/` before running the evaluation scripts
-or app; outputs and downloaded models are created locally under `artifacts/`.
+If the pack is absent, data-dependent workflows and evaluations cannot run. Do not commit the pack,
+client documents, model weights, or generated artifacts.
 
-## App layout
+## App pages
 
-The app opens on a Home page with five assignment pages: Task 1 Document Processing, Task 2 Legal
-Search, Task 3 Reranking, Task 4 Client Work (matter review and meeting minutes), and Task 5
-Reliability & Evaluation. Task 1 reads the exact sample files and page numbers from
-`student_pack/data/required_inputs.json` and processes only those pages. Choose a client matter in
-the sidebar; private files remain scoped to that matter. Search and model indexes load only when
-needed, and the layout stacks controls on narrow screens.
+| Page | What you can do |
+|---|---|
+| Home | Navigate the workspace and review its purpose |
+| Task 1 · Documents | Inspect selected-page extraction, OCR, entities, and duplicates |
+| Task 2 · Legal Search | Compare sparse, dense, and hybrid retrieval; inspect cited answers and filters |
+| Task 3 · Reranking | Compare the trained rerankers on the same candidate pool |
+| Task 4 · Client Work | Review matters and versions, check claims, and generate meeting minutes |
+| Task 5 · Reliability | Review evaluation metrics, supplied scenarios, failures, and optimization results |
 
-## Where things live
+Matter selection scopes private-document search. Task 1 processes only the page numbers specified
+in the supplied `required_inputs.json`.
 
-- `vaidh/` — extraction, chunking, search, reranker, claims, matters, graph, answers, meetings.
-- `scripts/` — evaluation and training entry points; all write to `artifacts/`.
-- `artifacts/` — generated indexes, models, predictions, metrics (created locally; not tracked).
-- `student_pack/` — supplied pack, unchanged.
-- `REPORT.md` — design decisions, experiments, results, failures and limitations.
-- `HANDWRITTEN_DRAFTS.md` — drafts for the ten handwritten answers plus candidate-created questions.
+## Evaluation snapshot
 
-## Key results (from artifacts on this machine)
+These are results from the local evaluation artifacts, not guarantees for other corpora or model
+versions.
 
-| Task | Check | Result |
+| Area | Check | Result |
 |---|---|---|
-| 1 | OCR CER en / hi | 0.63 % / 0.00 % (whitespace-normalised, 318 and 307 reference chars) |
-| 1 | Entities (3 checked pages) | P = R = F1 = 1.00 on 10 expected entities |
-| 1 | Duplicates | 1 byte-identical Hindi statute copy found and reused |
-| 2 | Hybrid retrieval, Q01–Q10 | macro Recall@5 0.70, MRR@5 0.473 (sparse 0.60/0.55; dense 0.40/0.40) |
-| 2 | Graph off → on (Q01, Q07, Q09) | Recall@5 1.00 → 0.667; MRR@5 0.467 → 0.400 (negative) |
-| 3 | Reranker A selected on 28 held-out pairs (validation MRR@5) | val MRR@5 0.833 vs 0.778 for sparse-only B; Q01–Q10 MRR@5 hybrid 0.473, A 0.533, B 0.570 |
-| 3 | Reranker A vs B on Q01–Q10 | A 0.533 vs B 0.570 — validation selects A, the 10 queries favour B; both reported |
-| 4 | Role classifier (337 held-out spans) | untrained head macro-F1 0.037 (log 0.032) → fine-tuned 0.759 (weighted), accuracy 0.745 |
-| 4 | Claim checks, 9 cases, Client A permitted | 9/9 binary match; wrong-matter evidence blocked, nothing leaked |
-| 5 | Failure drill | corrupt PDF raises a clear `ExtractionError`; one-shot model-down toggle returns a labelled sparse-only result |
-| 5 | Supplied scenario checks | 5/5 pass (duplicate, revision, scope A, scope B, failure) |
-| 5 | Optimisation | warm hybrid median 0.111 s, scoped median 0.055 s; peak RSS 4,221.9 MB (embeddings 18.7 MB) |
+| Extraction | Controlled English / Hindi OCR pages | CER 0.63% / 0.00% after whitespace normalization |
+| Extraction | Entity sample | Precision, recall, and F1 = 1.00 on 10 entities across 3 pages |
+| Extraction | Duplicate handling | One byte-identical Hindi statute copy detected and reused |
+| Retrieval | Indexed corpus | 12,161 chunks |
+| Retrieval | Q01–Q10, Recall@5 / MRR@5 | Sparse 0.600 / 0.550; dense 0.400 / 0.400; hybrid 0.700 / 0.473 |
+| Citation graph | Hybrid, graph off → on for Q01/Q07/Q09 | Recall@5 1.000 → 0.667; MRR@5 0.467 → 0.400 |
+| Reranking | Validation MRR@5 | Full model A: 0.833; sparse-only model B: 0.778 |
+| Reranking | Q01–Q10 Recall@5 / MRR@5 | A: 0.600 / 0.533; B: 0.700 / 0.570 |
+| Meetings | Held-out role classification (337 spans) | Macro-F1 0.037 before fine-tuning, 0.759 after; accuracy 0.745 after |
+| Claims | Supplied claim cases | 9/9 binary decisions matched expected labels |
+| Reliability | Supplied scenario checks | 5/5 passed |
+| Optimization | Warm hybrid / scoped search median | 0.111 s / 0.055 s; peak RSS after model/index loading: 4,221.9 MB |
 
-## Limitations (details in REPORT.md)
+## Reliability, privacy, and limitations
 
-- Q02, Q06 and Q10 fail with every retrieval method on top-5; Q01/Q07 are found only at rank 5 by hybrid.
-- Citation graph boosting hurt because the node set is small (14 records) and mid-rank citations are noisy; it is available as an off-by-default checkbox in the app.
-- The entity score is on 3 pages, not the full corpus.
-- Claim checking is a transparent rule set, not a trained model.
-- FACT (0.26) and DECISION (0.50) roles are weak; generated minutes inherit those errors.
+- **Matter boundaries:** `scoped_search` filters to the permitted matter before scoring. Claim checks
+  also block cross-matter requests; supplied scenarios cover both Client A and Client B.
+- **Version-aware citations:** Old citations resolve to the original version and indicate when a
+  newer version exists; superseded versions are excluded from current matter search.
+- **Failure behavior:** Corrupt PDFs raise a visible extraction error. If the dense model is
+  unavailable, search can return a clearly labelled sparse-only result.
+- **Local data:** The assignment pack and generated `artifacts/` are ignored by Git. This is a local
+  assignment app, not a production security certification; handle client data accordingly.
+- **Retrieval limits:** Q02, Q06, and Q10 were not found in the top five by the evaluated retrieval
+  methods. The citation graph reduced scores in its tested set, so its boost is off by default.
+- **Reranker split caveat:** An audit found three public-evaluation-sourced passages among
+  train-labelled negative rows. The query-family split is enforced, but negative candidates are not
+  fully isolated from public evaluation passages; do not treat the reported evaluation as fully
+  leakage-free.
+- **Model limits:** Entity metrics cover only three pages. Claim checking is rule-based, not a trained
+  verifier. The meeting classifier remains weak on FACT and DECISION roles, so generated minutes
+  require human review.
+
+For methodology, detailed findings, and further limitations, see [`REPORT.md`](REPORT.md).
+
+## Run evaluations
+
+Install dependencies and place the authorized data pack first. Then run individual checks:
+
+```powershell
+python scripts/eval_extraction.py
+python scripts/eval_search.py
+python scripts/make_pairs.py
+python scripts/train_reranker.py
+python scripts/make_minutes.py
+python scripts/eval_scenarios.py
+python scripts/eval_optimization.py
+```
+
+To rebuild the chunk cache and rerun the evaluation pipeline:
+
+```powershell
+python scripts/run_all.py
+```
+
+To also fine-tune the meeting role classifier (CPU training takes several minutes):
+
+```powershell
+python scripts/run_all.py --train-meetings
+```
+
+Run outputs are written to `artifacts/`; these generated files are intentionally untracked.
+
+## Repository layout
+
+```text
+app.py                 Streamlit application
+vaidh/                 Extraction, corpus, retrieval, claims, matters, and meeting logic
+scripts/               Evaluation, training, and artifact-generation commands
+requirements.txt       Python dependencies
+REPORT.md              Experiment methodology, results, and detailed discussion
+student_pack/          Local-only supplied inputs; not tracked
+artifacts/             Local-only models, caches, and generated evaluation results
+```
