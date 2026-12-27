@@ -1,0 +1,14 @@
+torch>=2.0
+transformers>=4.40
+sentence-transformers>=3.0
+sentencepiece
+streamlit>=1.50
+pandas
+numpy
+rank-bm25
+scikit-learn
+pymupdf
+rapidfuzz
+easyocr
+pillow
+huggingface_hub
